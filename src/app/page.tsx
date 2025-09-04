@@ -1,103 +1,203 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useState, useEffect } from "react";
+import {
+  IconFile,
+  IconFileCheck,
+  IconFileX,
+  IconHourglass,
+} from "@tabler/icons-react";
+import FileSelector from "@/components/dashboard/file-selector";
+import { DataTable, ProcessedFile } from "@/components/dashboard/data-table";
+import { columns } from "@/components/dashboard/columns";
+import { calculateHash } from "@/lib/hash";
+import { api } from "@/lib/api-client";
+import SubtitleDialog from "@/components/dashboard/subtitle-dialog";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { toast } from "sonner";
+
+const VIDEO_EXTENSIONS = ["mkv", "mp4", "avi", "mov", "wmv"];
+
+const HomePage = () => {
+  const [selectedFiles, setSelectedFiles] = useState<FileList | null>(null);
+  const [processedFiles, setProcessedFiles] = useState<ProcessedFile[]>([]);
+  const [viewingFile, setViewingFile] = useState<ProcessedFile | null>(null);
+  const [isFetchingAll, setIsFetchingAll] = useState(false);
+  const [progress, setProgress] = useState({ current: 0, total: 0 });
+
+  useEffect(() => {
+    if (!selectedFiles) return;
+
+    const processFiles = async () => {
+      setProcessedFiles([]);
+      const filesArray = Array.from(selectedFiles);
+      const videoFiles = filesArray.filter((file) => {
+        const extension = file.name.split(".").pop()?.toLowerCase();
+        return extension && VIDEO_EXTENSIONS.includes(extension);
+      });
+      const processed = await Promise.all(
+        videoFiles.map(async (file) => {
+          const hash = await calculateHash(file);
+          return { file, hash, status: "pending" as const };
+        })
+      );
+      setProcessedFiles(processed);
+    };
+
+    processFiles();
+  }, [selectedFiles]);
+
+  const getCredentials = () => ({
+    apiKey: localStorage.getItem("OPENSUBTITLES_API_KEY") || undefined,
+    username: localStorage.getItem("OPENSUBTITLES_USERNAME") || undefined,
+    password: localStorage.getItem("OPENSUBTITLES_PASSWORD") || undefined,
+  });
+
+  const handleFetchSubtitles = async (hash: string, index: number) => {
+    setProcessedFiles((files) =>
+      files.map((f, i) => (i === index ? { ...f, status: "loading" } : f))
+    );
+
+    const credentials = getCredentials();
+    if (!credentials.apiKey) {
+      toast.error("API Key not set. Please add it in Settings.");
+      setProcessedFiles((files) =>
+        files.map((f, i) => (i === index ? { ...f, status: "error" } : f))
+      );
+      return;
+    }
+
+    // Get the filename from the state using the index
+    const filename = processedFiles[index].file.name;
+
+    // Send the filename along with the hash
+    const res = await api.subtitles.$post({
+      json: { hash, filename, credentials },
+    });
+    if (!res.ok) {
+      const errorData = (await res.json()) as { details?: string };
+      toast.error(errorData.details || "Failed to fetch subtitles.");
+      setProcessedFiles((files) =>
+        files.map((f, i) => (i === index ? { ...f, status: "error" } : f))
+      );
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const data = (await res.json()) as { data: any[] };
+    const newStatus = data.data && data.data.length > 0 ? "found" : "none";
+    setProcessedFiles((files) =>
+      files.map((f, i) =>
+        i === index ? { ...f, status: newStatus, data: data.data } : f
+      )
+    );
+  };
+
+  const handleFetchAll = async () => {
+    setIsFetchingAll(true);
+
+    const pendingFiles = processedFiles
+      .map((file, index) => ({ ...file, originalIndex: index }))
+      .filter((file) => file.status === "pending");
+
+    setProgress({ current: 0, total: pendingFiles.length });
+    toast.info(`Starting batch fetch for ${pendingFiles.length} files...`);
+
+    let foundCount = 0;
+    for (let i = 0; i < pendingFiles.length; i++) {
+      const file = pendingFiles[i];
+      await handleFetchSubtitles(file.hash, file.originalIndex);
+      setProcessedFiles((currentFiles) => {
+        if (currentFiles[file.originalIndex].status === "found") {
+          foundCount++;
+        }
+        return currentFiles;
+      });
+      setProgress({ current: i + 1, total: pendingFiles.length });
+    }
+
+    setIsFetchingAll(false);
+    toast.success(
+      `Batch process complete! Found subtitles for ${foundCount} files.`
+    );
+  };
+
+  const tableMeta = {
+    onFetchSubtitles: handleFetchSubtitles,
+    onViewSubtitles: setViewingFile,
+  };
+
+  const stats = {
+    total: processedFiles.length,
+    found: processedFiles.filter((f) => f.status === "found").length,
+    pending: processedFiles.filter((f) => f.status === "pending").length,
+    errors: processedFiles.filter((f) => f.status === "error").length,
+  };
+
   return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              src/app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
-
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
+    <>
+      <SubtitleDialog file={viewingFile} onClose={() => setViewingFile(null)} />
+      <main className="flex-1 space-y-4 p-4 sm:px-6 md:py-8">
+        {processedFiles.length === 0 ? (
+          <div className="flex h-[calc(100vh-var(--header-height)-6rem)] items-center justify-center">
+            <FileSelector onFilesSelected={setSelectedFiles} />
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">
+                    Total Files
+                  </CardTitle>
+                  <IconFile className="h-4 w-4 text-muted-foreground" />
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{stats.total}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">
+                    Subtitles Found
+                  </CardTitle>
+                  <IconFileCheck className="h-4 w-4 text-muted-foreground" />
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{stats.found}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">Pending</CardTitle>
+                  <IconHourglass className="h-4 w-4 text-muted-foreground" />
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{stats.pending}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">Errors</CardTitle>
+                  <IconFileX className="h-4 w-4 text-muted-foreground" />
+                </CardHeader>
+                <CardContent>
+                  <div className="text-2xl font-bold">{stats.errors}</div>
+                </CardContent>
+              </Card>
+            </div>
+            <DataTable
+              columns={columns}
+              data={processedFiles}
+              isFetchingAll={isFetchingAll}
+              onFetchAll={handleFetchAll}
+              meta={tableMeta}
+              progress={progress}
             />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
-        </div>
+          </div>
+        )}
       </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
-    </div>
+    </>
   );
-}
+};
+
+export default HomePage;
